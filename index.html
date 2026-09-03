@@ -92,23 +92,19 @@ body {
   background: linear-gradient(135deg, rgba(255,255,255,0.1) 0%, transparent 55%);
   opacity: 0; transition: opacity 0.3s;
 }
-/* idle */
 .srv-bubble.idle { }
-/* checking */
 .srv-bubble.checking {
   border-color: #f0a500; color: #f0a500;
   box-shadow: 0 0 14px rgba(240,165,0,0.45);
   animation: bubblePulse 0.85s ease-in-out infinite;
 }
 .srv-bubble.checking::before { opacity: 1; }
-/* success */
 .srv-bubble.success {
   border-color: #00e676; color: #00e676;
   box-shadow: 0 0 16px rgba(0,230,118,0.55);
   animation: successPop 0.4s cubic-bezier(.22,1,.36,1) both;
 }
 .srv-bubble.success::before { opacity: 1; }
-/* fail */
 .srv-bubble.fail {
   border-color: rgba(255,60,80,0.55);
   color: rgba(255,60,80,0.65);
@@ -157,7 +153,7 @@ body {
   to   { opacity: 1; transform: translateX(0); }
 }
 
-/* ── Round banner (shown between rounds) ── */
+/* ── Round banner ── */
 .round-banner {
   display: none;
   align-items: center; justify-content: center; gap: 8px;
@@ -237,7 +233,6 @@ body {
     <p class="main-title">ওয়েবসাইটে প্রবেশ করা হচ্ছে</p>
     <p class="live-status" id="liveStatus">সার্ভার খোঁজা শুরু হচ্ছে...</p>
 
-    <!-- 4 server bubbles -->
     <div class="servers">
       <div class="srv"><div class="srv-bubble" id="b0">S1</div><div class="srv-label">Server<br>One</div></div>
       <div class="srv"><div class="srv-bubble" id="b1">S2</div><div class="srv-label">Server<br>Two</div></div>
@@ -245,16 +240,13 @@ body {
       <div class="srv"><div class="srv-bubble" id="b3">S4</div><div class="srv-label">Server<br>Four</div></div>
     </div>
 
-    <!-- between-round banner -->
     <div class="round-banner" id="roundBanner">
       <span>🔄</span>
       <span id="bannerText"></span>
     </div>
 
-    <!-- activity log -->
     <div class="log-wrap" id="logWrap" aria-live="polite" aria-label="কার্যক্রম লগ"></div>
 
-    <!-- progress -->
     <div class="progress-row">
       <span class="progress-label" id="progressLabel">০ / ৮</span>
       <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
@@ -280,11 +272,6 @@ body {
 <script>
 /* ────────────────────────────────────────────────────────────
    সার্ভার তালিকা
-   Server One  → Cloudflare (মূল সার্ভার, ১ম চেষ্টা)
-   Server Two  → Cloudflare (মূল সার্ভার, ২য় চেষ্টা)
-   Server Three → Vercel (বিকল্প)
-   Server Four  → Netlify (বিকল্প)
-   সব timeout = ৪.৫ সেকেন্ড  →  S1+S2 মিলে = ৯ সেকেন্ড
 ──────────────────────────────────────────────────────────── */
 const SERVERS = [
   { id:0, key:"S1", name:"Server One",   note:"মূল সার্ভার (Cloudflare)",    url:"https://dakhil27fspc.sahibulmusasiam.workers.dev", timeout:8500 },
@@ -295,6 +282,62 @@ const SERVERS = [
 
 const MAX_ROUNDS  = 2;
 const TOTAL_STEPS = MAX_ROUNDS * SERVERS.length;  // 8
+
+/* ============ ক্রস-সার্ভার সিঙ্ক সিস্টেম (হাব সাইট অংশ) ============ */
+const HUB_SYNC_PAYLOAD_KEY = 'hub_sync_payload';       // মূল সাইট থেকে পাওয়া টোকেন
+const HUB_SYNC_COUNTS_KEY  = 'hub_sync_send_counts';   // প্রতিটা ইউনিক লিংকে কতবার পাঠানো হয়েছে
+const HUB_SYNC_MAX_SENDS   = 2;                        // প্রতিটা ইউনিক লিংকে সর্বোচ্চ কতবার টোকেন পাঠানো হবে
+
+// পেজ লোড হওয়ার সাথে সাথেই (একবারই) URL-এ নতুন টোকেন আছে কিনা চেক করা
+function bomHubIngestIncomingToken() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('sync');
+    if (token) {
+      // নতুন টোকেন এসেছে মানে নতুন রেজিস্ট্রেশন/লগইন হয়েছে — আগের সব গণনা রিসেট করা
+      localStorage.setItem(HUB_SYNC_PAYLOAD_KEY, token);
+      localStorage.setItem(HUB_SYNC_COUNTS_KEY, JSON.stringify({}));
+      // ঠিকানাবার পরিষ্কার রাখা
+      params.delete('sync');
+      const cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
+  } catch (e) { /* উপেক্ষা করা হলো */ }
+}
+
+function bomHubGetStoredToken() {
+  return localStorage.getItem(HUB_SYNC_PAYLOAD_KEY) || null;
+}
+
+function bomHubGetSendCounts() {
+  try { return JSON.parse(localStorage.getItem(HUB_SYNC_COUNTS_KEY) || '{}'); }
+  catch (e) { return {}; }
+}
+
+function bomHubSaveSendCounts(counts) {
+  localStorage.setItem(HUB_SYNC_COUNTS_KEY, JSON.stringify(counts));
+}
+
+// একটা নির্দিষ্ট সার্ভার URL-এ পাঠানোর চূড়ান্ত লিংক তৈরি করা (প্রয়োজনে টোকেনসহ)
+function bomHubBuildFinalUrl(baseUrl) {
+  const token = bomHubGetStoredToken();
+  if (!token) return baseUrl; // কোনো টোকেন সেভ নেই, স্বাভাবিকভাবে পাঠানো
+
+  const counts = bomHubGetSendCounts();
+  const currentCount = counts[baseUrl] || 0;
+
+  if (currentCount >= HUB_SYNC_MAX_SENDS) {
+    // এই ইউনিক লিংকে ইতিমধ্যে দুইবার পাঠানো হয়ে গেছে, আর টোকেন লাগবে না
+    return baseUrl;
+  }
+
+  // এখনো দুইবার হয়নি, তাই টোকেনসহ পাঠানো হবে এবং গণনা বাড়ানো হবে
+  counts[baseUrl] = currentCount + 1;
+  bomHubSaveSendCounts(counts);
+
+  const separator = baseUrl.indexOf('?') === -1 ? '?' : '&';
+  return baseUrl + separator + 'sync=' + encodeURIComponent(token);
+}
 
 /* ── DOM refs ── */
 const domStatus   = document.getElementById("liveStatus");
@@ -308,30 +351,25 @@ const domError    = document.getElementById("errorBox");
 
 let stepsDone = 0;
 
-/* ── Bubble state ── */
 function setBubble(i, state) {
   const b = document.getElementById("b" + i);
   if (b) b.className = "srv-bubble" + (state ? " " + state : "");
 }
 function resetBubbles() { SERVERS.forEach((_,i) => setBubble(i, "")); }
 
-/* ── Progress ── */
 function tick() {
   stepsDone++;
   const pct = Math.min(100, (stepsDone / TOTAL_STEPS) * 100);
   domProgress.style.width = pct + "%";
-  // Convert to Bengali numerals for fun
   const bn = n => String(n).replace(/[0-9]/g, d => "০১২৩৪৫৬৭৮৯"[d]);
   domPLabel.textContent = bn(stepsDone) + " / " + bn(TOTAL_STEPS);
 }
 
-/* ── Status text (fade transition) ── */
 function setStatus(txt) {
   domStatus.style.opacity = "0";
   setTimeout(() => { domStatus.textContent = txt; domStatus.style.opacity = "1"; }, 180);
 }
 
-/* ── Activity log ── */
 function addLog(icon, text, type = "") {
   const entry = document.createElement("div");
   entry.className = "log-entry" + (type ? " " + type : "");
@@ -340,14 +378,12 @@ function addLog(icon, text, type = "") {
   domLog.scrollTop = domLog.scrollHeight;
 }
 
-/* ── Round banner ── */
 function showBanner(text) {
   domBannerTx.textContent = text;
   domBanner.classList.add("visible");
 }
 function hideBanner() { domBanner.classList.remove("visible"); }
 
-/* ── Fetch/ping ── */
 async function ping(url, timeout) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
@@ -382,7 +418,10 @@ async function scanRound(round) {
       setStatus(`${srv.name}-এ সংযোগ হয়ে গেছে! 🎉 ওয়েবসাইটে নিয়ে যাচ্ছি...`);
       addLog("✅", `${srv.name} সাড়া দিয়েছে! ওয়েবসাইটে পাঠানো হচ্ছে।`, "ok");
       domProgress.style.width = "100%";
-      window.location.replace(srv.url);   // তাৎক্ষণিক রিডাইরেক্ট
+
+      // ============ সিঙ্ক টোকেনসহ চূড়ান্ত লিংক তৈরি করে রিডাইরেক্ট করা ============
+      const finalUrl = bomHubBuildFinalUrl(srv.url);
+      window.location.replace(finalUrl);
       return true;
     } else {
       setBubble(i, "fail");
@@ -406,25 +445,21 @@ async function startRouter() {
 
   addLog("🚀", "ওয়েবসাইট খোলার প্রক্রিয়া শুরু হলো। মোট ৪টি সার্ভার পরীক্ষা করা হবে।", "info");
 
-  /* ── রাউন্ড ১ ── */
   addLog("📡", "── রাউন্ড ১: প্রথমবার সব সার্ভার পরীক্ষা হচ্ছে ──", "info");
   const r1 = await scanRound(1);
   if (r1) return;
 
-  /* রাউন্ড ১ শেষ, কেউ সাড়া দেয়নি → ব্যানার দেখাও */
   addLog("⚠️", "রাউন্ড ১ শেষ। কোনো সার্ভার এখনো পাওয়া যায়নি।", "warn");
 
   showBanner("একবার চেষ্টা হয়ে গেছে — আবারো ট্রাই করে দেখি! 💪");
   setStatus("সব সার্ভারে একবার নক করা হলো। আরেকবার চেষ্টা করছি...");
 
-  await new Promise(r => setTimeout(r, 1800));   // ব্যানার পড়ার সময়
+  await new Promise(r => setTimeout(r, 1800));
 
-  /* ── রাউন্ড ২ ── */
   addLog("🔄", "── রাউন্ড ২: আরেকবার সব সার্ভার পরীক্ষা হচ্ছে ──", "info");
   const r2 = await scanRound(2);
   if (r2) return;
 
-  /* দুই রাউন্ডই ব্যর্থ */
   addLog("😔", "দুই রাউন্ড শেষ। কোনো সার্ভারে পৌঁছানো সম্ভব হয়নি।", "fail");
   domLoading.style.display = "none";
   domError.style.display   = "flex";
@@ -435,6 +470,8 @@ function restart() {
   startRouter();
 }
 
+// পেজ লোড হওয়ার সাথে সাথে একবারই ইনকামিং টোকেন প্রসেস করা (রিট্রাইয়ের সময় আবার না করা)
+bomHubIngestIncomingToken();
 startRouter();
 </script>
 </body>
